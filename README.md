@@ -64,7 +64,18 @@ status and `{"error": "..."}` body; 5xx are logged at ERROR (method, path, cause
 `repository/<entity>_repository.go` (every query inside `db.WithTenantTx`, no `WHERE tenant_id`), `usecase/<entity>_usecase.go`,
 `http/request/<entity>_request.go` (validation), `http/response/<entity>_response.go`, `http/controller/<entity>_controller.go`,
 register its routes in `http/router/router.go`, wire it in `cmd/api/main.go`, add unit tests next to each file and a case to
-`tests/api_contract_test.go`. Finish with `make check-layers && go test ./...`.
+`tests/api_contract_test.go`, annotate each handler with swag comments and run `make swagger`. Finish with `make check-layers && go test ./...`.
+
+## API docs (Swagger / OpenAPI)
+
+The spec is generated from swag comments on the controller handlers and the request/response DTOs and committed in
+`docs/swagger/`. After changing a handler, route or DTO, run `make swagger` and commit the result; the router test
+`TestSpecMatchesRegisteredRoutes` fails if a route and the spec disagree.
+
+The UI is **off by default**. Set `SWAGGER_ENABLED=true` (in `.env`, then `make up`) to serve it at
+`http://localhost:8080/swagger/index.html` (spec: `/swagger/doc.json`). It is served without authentication, so leave it off
+in shared or production environments. Click "Authorize" and paste `Bearer <token>` (from `make seed`) to try `/api/v1`
+calls.
 
 ## Pinned versions
 

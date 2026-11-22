@@ -14,8 +14,8 @@ import (
 
 // DocumentRequest is the body of POST /documents and PUT /documents/:id.
 type DocumentRequest struct {
-	Title   string `json:"title"`
-	Content string `json:"content"`
+	Title   string `json:"title" minLength:"1" maxLength:"500" example:"Account Recovery Guide"`                                // maxLength = constants.MaxTitleChars
+	Content string `json:"content" minLength:"1" maxLength:"1048576" example:"If you forgot your password, reset it by email."` // maxLength = constants.MaxContentBytes
 }
 
 // Validate checks the title first, then the content.

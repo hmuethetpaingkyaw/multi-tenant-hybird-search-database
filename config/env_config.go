@@ -22,6 +22,9 @@ type Config struct {
 	EmbeddingModel   string
 	EmbeddingTimeout time.Duration
 
+	// SwaggerEnabled serves the Swagger UI at /swagger. Off by default.
+	SwaggerEnabled bool
+
 	DBMaxConns        int32
 	DBMinConns        int32
 	DBMaxConnLifetime time.Duration
@@ -48,6 +51,9 @@ func load(get func(string) string) (Config, error) {
 		return Config{}, errors.New("config: JWT_SECRET is required and must be at least 32 bytes")
 	}
 	var err error
+	if c.SwaggerEnabled, err = boolv(get, "SWAGGER_ENABLED"); err != nil {
+		return Config{}, err
+	}
 	if c.DBMaxConns, err = int32v(get, "DB_MAX_CONNS", 10); err != nil {
 		return Config{}, err
 	}
@@ -98,4 +104,15 @@ func dur(get func(string) string, key string, def time.Duration) (time.Duration,
 		return 0, fmt.Errorf("config: %s must be a positive duration, got %q", key, v)
 	}
 	return d, nil
+}
+
+func boolv(get func(string) string, key string) (bool, error) {
+	switch v := get(key); v {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("config: %s must be true or false, got %q", key, v)
+	}
 }

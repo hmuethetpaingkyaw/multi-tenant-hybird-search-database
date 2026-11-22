@@ -50,3 +50,22 @@ func TestInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestSwaggerEnabled(t *testing.T) {
+	base := map[string]string{"DATABASE_URL": "x", "JWT_SECRET": secret}
+	for val, want := range map[string]bool{"": false, "false": false, "true": true} {
+		m := map[string]string{"SWAGGER_ENABLED": val}
+		for k, v := range base {
+			m[k] = v
+		}
+		c, err := load(env(m))
+		if err != nil || c.SwaggerEnabled != want {
+			t.Errorf("SWAGGER_ENABLED=%q: got %v, %v; want %v", val, c.SwaggerEnabled, err, want)
+		}
+	}
+	base["SWAGGER_ENABLED"] = "maybe"
+	_, err := load(env(base))
+	if err == nil || err.Error() != `config: SWAGGER_ENABLED must be true or false, got "maybe"` {
+		t.Errorf("invalid value: got %v", err)
+	}
+}

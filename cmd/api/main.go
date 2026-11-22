@@ -22,6 +22,14 @@ import (
 	"multi-tenant-hybrid-search/usecase"
 )
 
+// @title						Multi-tenant hybrid search API
+// @version					1.0
+// @description				Tenant-isolated document storage and semantic search. Every /api/v1 route needs a bearer token (`make seed` prints dev tokens); the tenant comes from the token.
+// @BasePath					/
+// @securityDefinitions.apikey	BearerAuth
+// @in							header
+// @name						Authorization
+// @description				Send `Bearer <token>`.
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "fatal:", err)
@@ -77,6 +85,10 @@ func run() error {
 		Document: controller.NewDocumentController(usecase.NewDocumentUsecase(documentRepository, embedder)),
 		Search:   controller.NewSearchController(usecase.NewSearchUsecase(searchRepository, embedder)),
 	})
+	if cfg.SwaggerEnabled {
+		router.RegisterSwagger(handler)
+		log.Info("swagger enabled", "path", "/swagger/index.html")
+	}
 	srv := &http.Server{
 		Addr:              ":" + cfg.HTTPPort,
 		Handler:           handler,
