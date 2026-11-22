@@ -15,7 +15,7 @@ import (
 func TestRoutesOfNilControllersAreNotRegistered(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	r := router.New(log, nil, router.Controllers{})
-	for _, p := range []string{"/healthz", "/readyz", "/api/v1/me", "/api/v1/documents", "/api/v1/search/semantic"} {
+	for _, p := range []string{"/healthz", "/readyz", "/api/v1/me", "/api/v1/documents", "/api/v1/search", "/api/v1/search/keyword", "/api/v1/search/semantic"} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
 		if w.Code != http.StatusNotFound {

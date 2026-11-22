@@ -1,7 +1,8 @@
 # Multi-tenant hybrid search database
 
 Go + PostgreSQL service for tenant-isolated document search (RLS, pgvector, BM25).
-**Status: Phase 4 (embeddings and semantic search).** Keyword (BM25) and hybrid search arrive in Phase 5; see [docs/project-plan.md](docs/project-plan.md).
+**Status: Phase 5 (keyword BM25 + hybrid search).** All three searches are live: semantic, keyword and hybrid.
+Performance analysis and production hardening are Phase 6; see [docs/project-plan.md](docs/project-plan.md).
 
 ## Run
 
@@ -128,6 +129,8 @@ session-level `SET` for the tenant.
 3. `app_grants`: table privileges for `search_app`.
 4. `rls`: tenant helper function, RLS enabled/forced, per-command policies, `tenants` made read-only for the app.
 5. `embedding_index`: HNSW cosine index on `document_embeddings.embedding`.
+6. `bm25_index`: ParadeDB `bm25` index on `documents (id, title, content)` for keyword search. No `key_field`
+   option: it is deprecated and a no-op as of pg_search 0.26.0.
 
 ## Embeddings and semantic search (Phase 4)
 
@@ -157,6 +160,7 @@ session-level `SET` for the tenant.
 
 - `GET /healthz`: process is up (no auth).
 - `GET /readyz`: database reachable and `vector` + `pg_search` installed; 503 otherwise (no auth).
+- `POST /api/v1/search`, `/search/keyword`, `/search/semantic`: hybrid, keyword and semantic search (see below).
 - `GET /api/v1/me`: the caller's tenant and user. 401 for a missing/invalid token, 404 if the user or tenant is not
   visible under RLS.
 
@@ -185,6 +189,28 @@ curl -s localhost:8080/api/v1/documents -H "Authorization: Bearer $TOKEN_A"
 curl -s localhost:8080/api/v1/documents/<id> -H "Authorization: Bearer $TOKEN_B"   # 404: not tenant B's document
 ```
 
+### Search
+
+Three endpoints share one request and response shape. The body is `{"query": "...", "limit": 10}` (`limit` optional:
+default 10, above 100 clamped to 100, below 1 is a 400). `query` is required, trimmed, at most 2000 characters;
+unknown fields such as `tenant_id` are a 400; bodies over 16 KiB are a 413. The response is
+`200 {"results":[{"document_id","title","score"}],"total":N}`, best first, and `{"results":[],"total":0}` when
+nothing matches.
+
+| Method | Path | Ranking | Needs Ollama? |
+|---|---|---|---|
+| POST | `/api/v1/search` | Hybrid: BM25 + semantic fused with RRF | yes - 503 if down |
+| POST | `/api/v1/search/keyword` | BM25 keyword relevance | no |
+| POST | `/api/v1/search/semantic` | Cosine similarity of embeddings | yes - 503 if down |
+
+**`score` is not comparable between endpoints.** Semantic returns cosine similarity (0..1), keyword returns a raw
+BM25 score (unbounded), and hybrid returns an RRF score (small, e.g. `0.0325`). Higher is always better within one
+endpoint.
+
+**Coverage differs too.** The BM25 index is built from the `documents` table, so keyword search covers *every*
+document, including ones created before Phase 4 that were never embedded. Semantic search only sees embedded
+documents, so those appear in hybrid results through the keyword half alone.
+
 ### Semantic search (`POST /api/v1/search/semantic`, bearer token required)
 
 Body `{"query": "...", "limit": 10}` (`limit` optional: default 10, above 100 clamped to 100, below 1 is a 400). `query` is
@@ -196,6 +222,53 @@ Response `200 {"results":[{"document_id","title","score"}],"total":N}`, most sim
 curl -s -X POST localhost:8080/api/v1/search/semantic -H "Authorization: Bearer $TOKEN_A" \
   -H 'Content-Type: application/json' -d '{"query":"How can I recover my account?","limit":5}'
 ```
+
+### Keyword search (`POST /api/v1/search/keyword`, bearer token required)
+
+BM25 relevance over `title` and `content`, via ParadeDB `pg_search`. Matching is OR across the two fields, so a
+document matching both scores higher than one matching either.
+
+The query is always treated as **plain text**: it is bound as a parameter to `paradedb.match`, never interpolated
+into an `@@@ '<text>'` literal. That form parses its right-hand side as query DSL, which would both let
+`title:x` target a field and turn ordinary input such as `account AND OR (` into a parse error (a 500). A query
+that tokenizes to nothing simply returns no results, which is a 200 and not an error.
+
+This endpoint never calls the embedding service, so it keeps working when Ollama is down and is the documented
+fallback for hybrid search.
+
+```sh
+curl -s -X POST localhost:8080/api/v1/search/keyword -H "Authorization: Bearer $TOKEN_A" \
+  -H 'Content-Type: application/json' -d '{"query":"account recovery","limit":5}'
+```
+
+### Hybrid search (`POST /api/v1/search`, bearer token required)
+
+Runs the keyword and semantic searches and merges their rankings with Reciprocal Rank Fusion:
+
+```
+score(d) = sum over the lists containing d of 1 / (k + rank(d))      # rank is 1-based
+```
+
+A document found by both halves scores the sum of both contributions, so it outranks one found by only a single
+half. Results are deduplicated by `document_id`, and ties break on `document_id` so the order is deterministic.
+
+Tuning lives in `constants/search.go` - `RRFK` (60), `KeywordTopK` (20), `SemanticTopK` (20) - deliberately as
+constants rather than environment variables. Each half fetches `max(TopK, limit)` rows, so a large `limit` is not
+silently capped at the top-K default.
+
+The query is embedded **before** either search runs, so if the embedding service is unavailable the request
+returns `503 {"error":"embedding service unavailable"}` having issued no database query at all. Hybrid search
+deliberately does **not** fall back to keyword-only results: a caller cannot tell a degraded ranking from a real
+one, so the failure is explicit and `/api/v1/search/keyword` is the fallback to call.
+
+```sh
+curl -s -X POST localhost:8080/api/v1/search -H "Authorization: Bearer $TOKEN_A" \
+  -H 'Content-Type: application/json' -d '{"query":"How can I recover my account?","limit":5}'
+```
+
+Unlike the HNSW index, the BM25 index does not suffer the small-tenant starvation described above: `EXPLAIN` shows
+pg_search pushing the RLS predicate *into* the scan as a Tantivy `always_filters` heap filter, so top-N keyword
+results are filtered during the scan rather than after it.
 
 ## Configuration (environment)
 

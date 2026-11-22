@@ -44,6 +44,8 @@ func New(log *slog.Logger, auth gin.HandlerFunc, c Controllers) *gin.Engine {
 		docs.DELETE("/:id", c.Document.Delete)
 	}
 	if c.Search != nil {
+		api.POST("/search", c.Search.Hybrid)
+		api.POST("/search/keyword", c.Search.Keyword)
 		api.POST("/search/semantic", c.Search.Semantic)
 	}
 	return r
