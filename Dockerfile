@@ -7,6 +7,7 @@ COPY api ./api
 COPY apperror ./apperror
 COPY config ./config
 COPY constants ./constants
+COPY docs/swagger ./docs/swagger
 COPY domain ./domain
 COPY driver ./driver
 COPY http ./http

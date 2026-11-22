@@ -24,11 +24,24 @@ func NewHealthController(ready ReadyFunc, log *slog.Logger) *HealthController {
 }
 
 // Healthz is liveness: the process is up. It does not touch the database.
+//
+//	@Summary	Liveness probe
+//	@Tags		Health
+//	@Produce	json
+//	@Success	200	{object}	response.StatusResponse
+//	@Router		/healthz [get]
 func (h *HealthController) Healthz(c *gin.Context) {
 	c.JSON(http.StatusOK, response.StatusResponse{Status: "ok"})
 }
 
 // Readyz is readiness. Failure details are logged, not returned to the client.
+//
+//	@Summary	Readiness probe (database and extensions)
+//	@Tags		Health
+//	@Produce	json
+//	@Success	200	{object}	response.StatusResponse
+//	@Failure	503	{object}	response.StatusResponse
+//	@Router		/readyz [get]
 func (h *HealthController) Readyz(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 	defer cancel()

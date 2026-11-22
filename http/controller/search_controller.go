@@ -24,6 +24,20 @@ func NewSearchController(searchUsecase SearchUsecasePort) *SearchController {
 }
 
 // Semantic handles POST /api/v1/search/semantic.
+//
+//	@Summary	Semantic search over the caller's documents
+//	@Tags		Search
+//	@Accept		json
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Param		search	body	request.SearchRequest	true	"Query"
+//	@Success	200	{object}	response.SearchResponse
+//	@Failure	400	{object}	response.ErrorResponse
+//	@Failure	401	{object}	response.ErrorResponse
+//	@Failure	413	{object}	response.ErrorResponse
+//	@Failure	500	{object}	response.ErrorResponse
+//	@Failure	503	{object}	response.ErrorResponse
+//	@Router		/api/v1/search/semantic [post]
 func (co *SearchController) Semantic(c *gin.Context) {
 	id, err := identityOf(c)
 	if err != nil {

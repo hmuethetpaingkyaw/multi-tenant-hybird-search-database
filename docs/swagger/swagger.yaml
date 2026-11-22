@@ -1,0 +1,450 @@
+basePath: /
+definitions:
+  request.DocumentRequest:
+    properties:
+      content:
+        description: maxLength = constants.MaxContentBytes
+        example: If you forgot your password, reset it by email.
+        maxLength: 1048576
+        minLength: 1
+        type: string
+      title:
+        description: maxLength = constants.MaxTitleChars
+        example: Account Recovery Guide
+        maxLength: 500
+        minLength: 1
+        type: string
+    type: object
+  request.SearchRequest:
+    properties:
+      limit:
+        default: 10
+        description: values above 100 are clamped (constants.MaxSearchLimit)
+        example: 5
+        minimum: 1
+        type: integer
+      query:
+        description: maxLength = constants.MaxQueryChars
+        example: How can I recover my account?
+        maxLength: 2000
+        minLength: 1
+        type: string
+    type: object
+  response.DocumentDTO:
+    properties:
+      content:
+        example: If you forgot your password, reset it by email.
+        type: string
+      created_at:
+        example: "2026-01-15T10:30:00Z"
+        type: string
+      id:
+        example: 3f8a1c52-7d0e-4b8e-9a53-2c1d5e6f7a80
+        type: string
+      title:
+        example: Account Recovery Guide
+        type: string
+      updated_at:
+        example: "2026-01-15T10:30:00Z"
+        type: string
+    type: object
+  response.DocumentListResponse:
+    properties:
+      documents:
+        items:
+          $ref: '#/definitions/response.DocumentSummaryDTO'
+        type: array
+      limit:
+        example: 20
+        type: integer
+      offset:
+        example: 0
+        type: integer
+    type: object
+  response.DocumentSummaryDTO:
+    properties:
+      created_at:
+        example: "2026-01-15T10:30:00Z"
+        type: string
+      id:
+        example: 3f8a1c52-7d0e-4b8e-9a53-2c1d5e6f7a80
+        type: string
+      title:
+        example: Account Recovery Guide
+        type: string
+      updated_at:
+        example: "2026-01-15T10:30:00Z"
+        type: string
+    type: object
+  response.ErrorResponse:
+    properties:
+      error:
+        example: not found
+        type: string
+    type: object
+  response.MeResponse:
+    properties:
+      tenant:
+        $ref: '#/definitions/response.TenantDTO'
+      user:
+        $ref: '#/definitions/response.UserDTO'
+    type: object
+  response.SearchResponse:
+    properties:
+      results:
+        items:
+          $ref: '#/definitions/response.SearchResultDTO'
+        type: array
+      total:
+        example: 1
+        type: integer
+    type: object
+  response.SearchResultDTO:
+    properties:
+      document_id:
+        example: 3f8a1c52-7d0e-4b8e-9a53-2c1d5e6f7a80
+        type: string
+      score:
+        example: 0.83
+        type: number
+      title:
+        example: Account Recovery Guide
+        type: string
+    type: object
+  response.StatusResponse:
+    properties:
+      status:
+        example: ok
+        type: string
+    type: object
+  response.TenantDTO:
+    properties:
+      id:
+        example: 3f8a1c52-7d0e-4b8e-9a53-2c1d5e6f7a80
+        type: string
+      name:
+        example: Acme
+        type: string
+    type: object
+  response.UserDTO:
+    properties:
+      email:
+        example: alice@acme.test
+        type: string
+      id:
+        example: 3f8a1c52-7d0e-4b8e-9a53-2c1d5e6f7a80
+        type: string
+    type: object
+info:
+  contact: {}
+  description: Tenant-isolated document storage and semantic search. Every /api/v1
+    route needs a bearer token (`make seed` prints dev tokens); the tenant comes from
+    the token.
+  title: Multi-tenant hybrid search API
+  version: "1.0"
+paths:
+  /api/v1/documents:
+    get:
+      parameters:
+      - default: 20
+        description: Page size (values above 100 are clamped to 100)
+        in: query
+        minimum: 1
+        name: limit
+        type: integer
+      - description: Rows to skip (default 0)
+        in: query
+        minimum: 0
+        name: offset
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/response.DocumentListResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List documents, newest first
+      tags:
+      - Documents
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Document
+        in: body
+        name: document
+        required: true
+        schema:
+          $ref: '#/definitions/request.DocumentRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/response.DocumentDTO'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Create a document (embedded for semantic search)
+      tags:
+      - Documents
+  /api/v1/documents/{id}:
+    delete:
+      parameters:
+      - description: Document ID
+        format: uuid
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Delete a document
+      tags:
+      - Documents
+    get:
+      parameters:
+      - description: Document ID
+        format: uuid
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/response.DocumentDTO'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Get a document
+      tags:
+      - Documents
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: Document ID
+        format: uuid
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Document
+        in: body
+        name: document
+        required: true
+        schema:
+          $ref: '#/definitions/request.DocumentRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/response.DocumentDTO'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Replace a document's title and content
+      tags:
+      - Documents
+  /api/v1/me:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/response.MeResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Current tenant and user
+      tags:
+      - Tenant
+  /api/v1/search/semantic:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Query
+        in: body
+        name: search
+        required: true
+        schema:
+          $ref: '#/definitions/request.SearchRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/response.SearchResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Semantic search over the caller's documents
+      tags:
+      - Search
+  /healthz:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/response.StatusResponse'
+      summary: Liveness probe
+      tags:
+      - Health
+  /readyz:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/response.StatusResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/response.StatusResponse'
+      summary: Readiness probe (database and extensions)
+      tags:
+      - Health
+securityDefinitions:
+  BearerAuth:
+    description: Send `Bearer <token>`.
+    in: header
+    name: Authorization
+    type: apiKey
+swagger: "2.0"

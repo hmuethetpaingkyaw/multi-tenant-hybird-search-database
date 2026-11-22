@@ -10,8 +10,8 @@ import (
 
 // SearchRequest is the body of POST /search/semantic.
 type SearchRequest struct {
-	Query string `json:"query"`
-	Limit *int   `json:"limit"`
+	Query string `json:"query" minLength:"1" maxLength:"2000" example:"How can I recover my account?"` // maxLength = constants.MaxQueryChars
+	Limit *int   `json:"limit" minimum:"1" default:"10" example:"5"`                                   // values above 100 are clamped (constants.MaxSearchLimit)
 }
 
 // Validate checks the query first, then the limit.
