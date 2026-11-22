@@ -13,6 +13,7 @@ import (
 // Implementations must not add their own tenant filters.
 type SearchPort interface {
 	Semantic(ctx context.Context, scopeTenantID string, queryVector []float32, limit int) ([]domain.SearchResult, error)
+	Keyword(ctx context.Context, scopeTenantID string, query string, limit int) ([]domain.SearchResult, error)
 }
 
 // SearchRepository implements SearchPort. Tenant isolation comes from RLS on both tables.
@@ -43,6 +44,48 @@ func (r *SearchRepository) Semantic(ctx context.Context, scope string, queryVect
 			return err
 		}
 		rows, err := tx.Query(ctx, SemanticSQL, vectorLiteral(queryVector), limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var res domain.SearchResult
+			if err := rows.Scan(&res.DocumentID, &res.Title, &res.Score); err != nil {
+				return err
+			}
+			out = append(out, res)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// KeywordSQL ranks documents by BM25 over title and content.
+//
+// The query text is bound as a parameter to paradedb.match, never interpolated into an `@@@ '<text>'`
+// string: that form parses its right-hand side as query DSL, so "title:x" would target a field and
+// ordinary input such as "account AND OR (" would raise a parse ERROR. paradedb.match treats the text as
+// plain terms and simply matches nothing when it tokenizes to nothing.
+//
+// `should` is an OR across the two fields, so a document matching both scores higher than one matching
+// either. No tenant predicate: RLS supplies it, and pg_search pushes it into the scan (see migration 6).
+const KeywordSQL = `
+SELECT d.id::text, d.title, paradedb.score(d.id)
+FROM documents d
+WHERE d.id @@@ paradedb.boolean(should => ARRAY[
+    paradedb.match('title', $1),
+    paradedb.match('content', $1)
+])
+ORDER BY paradedb.score(d.id) DESC, d.id
+LIMIT $2`
+
+func (r *SearchRepository) Keyword(ctx context.Context, scope string, query string, limit int) ([]domain.SearchResult, error) {
+	out := []domain.SearchResult{}
+	err := db.WithTenantTx(ctx, r.pool, scope, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, KeywordSQL, query, limit)
 		if err != nil {
 			return err
 		}

@@ -96,11 +96,38 @@ func TestFoundation(t *testing.T) {
 		if err := db.CheckExtensions(ctx, e.App); err != nil {
 			t.Fatalf("extensions should be present: %v", err)
 		}
-		testenv.MustExec(t, e.Super, `DROP EXTENSION pg_search`)
-		err := db.CheckExtensions(ctx, e.App)
-		if err == nil || !strings.Contains(err.Error(), "pg_search") {
-			t.Errorf("want error naming pg_search, got: %v", err)
+		// Drop the extension inside a transaction and roll back, so the shared environment is not
+		// mutated. CheckExtensions takes a Querier, which pgx.Tx satisfies, so it sees the drop.
+		// CASCADE is needed because the BM25 keyword index (migration 6) depends on pg_search;
+		// dropping it for real would also drop that index, and recreating the extension leaves
+		// stale access-method state on the pooled connection that breaks later keyword searches.
+		tx, err := e.Super.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
-		testenv.MustExec(t, e.Super, `CREATE EXTENSION pg_search`)
+		if _, err := tx.Exec(ctx, `DROP EXTENSION pg_search CASCADE`); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		checkErr := db.CheckExtensions(ctx, tx)
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if checkErr == nil || !strings.Contains(checkErr.Error(), "pg_search") {
+			t.Errorf("want error naming pg_search, got: %v", checkErr)
+		}
+
+		// The rollback must have restored both the extension and the index it carried.
+		if err := db.CheckExtensions(ctx, e.App); err != nil {
+			t.Errorf("extensions should be restored by the rollback: %v", err)
+		}
+		var indexes int
+		if err := e.Super.QueryRow(ctx,
+			`SELECT count(*) FROM pg_indexes WHERE indexname = 'documents_bm25_idx'`).Scan(&indexes); err != nil {
+			t.Fatal(err)
+		}
+		if indexes != 1 {
+			t.Errorf("BM25 index not restored by the rollback (found %d)", indexes)
+		}
 	})
 }

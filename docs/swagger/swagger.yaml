@@ -370,6 +370,99 @@ paths:
       summary: Current tenant and user
       tags:
       - Tenant
+  /api/v1/search:
+    post:
+      consumes:
+      - application/json
+      description: 'Runs the keyword and semantic searches and merges their rankings
+        with Reciprocal Rank Fusion, so a document found by both outranks one found
+        by only one. `score` is the RRF score (small, e.g. 0.0325) and is not comparable
+        to the other searches'' scores. Needs the embedding service: if it is unavailable
+        the request fails with 503 rather than silently returning keyword-only results,
+        and /api/v1/search/keyword is the explicit fallback.'
+      parameters:
+      - description: Query
+        in: body
+        name: search
+        required: true
+        schema:
+          $ref: '#/definitions/request.SearchRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/response.SearchResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Hybrid search (BM25 + semantic, fused with RRF)
+      tags:
+      - Search
+  /api/v1/search/keyword:
+    post:
+      consumes:
+      - application/json
+      description: 'Ranks documents by BM25 relevance over title and content. `score`
+        is the raw BM25 score: higher is better, but it is unbounded and not comparable
+        to the other searches'' scores. This endpoint does not use the embedding service,
+        so it keeps working while that service is down, and it covers every document,
+        including ones stored before embeddings existed.'
+      parameters:
+      - description: Query
+        in: body
+        name: search
+        required: true
+        schema:
+          $ref: '#/definitions/request.SearchRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/response.SearchResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Keyword (BM25) search over the caller's documents
+      tags:
+      - Search
   /api/v1/search/semantic:
     post:
       consumes:

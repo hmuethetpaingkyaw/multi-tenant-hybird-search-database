@@ -112,6 +112,8 @@ func TestAPIContract(t *testing.T) {
 	const (
 		docs     = "/api/v1/documents"
 		search   = "/api/v1/search/semantic"
+		keyword  = "/api/v1/search/keyword"
+		hybrid   = "/api/v1/search"
 		invalid  = `{"error":"invalid request body"}`
 		notFound = `{"error":"not found"}`
 	)
@@ -131,7 +133,7 @@ func TestAPIContract(t *testing.T) {
 	check("me unknown user", "GET", "/api/v1/me", "", token("20000000-0000-0000-0000-000000000001", testenv.TenA), 404, notFound)
 
 	// ---- documents: auth ----
-	for _, r := range [][2]string{{"POST", docs}, {"GET", docs}, {"GET", docs + "/x"}, {"PUT", docs + "/x"}, {"DELETE", docs + "/x"}, {"POST", search}} {
+	for _, r := range [][2]string{{"POST", docs}, {"GET", docs}, {"GET", docs + "/x"}, {"PUT", docs + "/x"}, {"DELETE", docs + "/x"}, {"POST", search}, {"POST", keyword}, {"POST", hybrid}} {
 		check401("no token "+r[0]+" "+r[1], r[0], r[1], `{"title":"t","content":"c"}`, "")
 	}
 
@@ -238,6 +240,50 @@ func TestAPIContract(t *testing.T) {
 	}
 	check("search clamps huge limit", "POST", search, `{"query":"recover account password","limit":100000}`, tokA, 200, res("Account Recovery Guide", "Quarterly Sales Report"))
 
+	// ---- keyword search (BM25) ----
+	// Tenant A holds exactly "Account Recovery Guide" and "Quarterly Sales Report"; only the former
+	// shares any term with these queries, so BM25 returns it alone while semantic returns both.
+	check("keyword relevant", "POST", keyword, `{"query":"account recovery password"}`, tokA, 200, res("Account Recovery Guide"))
+	check("keyword limit 1", "POST", keyword, `{"query":"account recovery password","limit":1}`, tokA, 200, res("Account Recovery Guide"))
+	check("keyword clamps huge limit", "POST", keyword, `{"query":"account recovery password","limit":100000}`, tokA, 200, res("Account Recovery Guide"))
+	check("keyword no match", "POST", keyword, `{"query":"zzzznomatchzzz"}`, tokA, 200, `{"results":[],"total":0}`)
+	check("keyword other tenant empty", "POST", keyword, `{"query":"account recovery password"}`, tokB, 200, `{"results":[],"total":0}`)
+	// Query-DSL metacharacters are plain text: 200, never a parse error turned into a 500.
+	check("keyword metacharacters", "POST", keyword, `{"query":"account AND OR ("}`, tokA, 200, res("Account Recovery Guide"))
+	check("keyword punctuation only", "POST", keyword, `{"query":"~!@#$%^&*"}`, tokA, 200, `{"results":[],"total":0}`)
+
+	// ---- hybrid search (RRF) ----
+	// Keyword ranks the guide 1st; semantic ranks the guide 1st and the report 2nd. Fused: guide, report.
+	check("hybrid relevant first", "POST", hybrid, `{"query":"How can I recover my account password?"}`, tokA, 200,
+		res("Account Recovery Guide", "Quarterly Sales Report"))
+	check("hybrid limit 1", "POST", hybrid, `{"query":"How can I recover my account password?","limit":1}`, tokA, 200, res("Account Recovery Guide"))
+	check("hybrid clamps huge limit", "POST", hybrid, `{"query":"recover account password","limit":100000}`, tokA, 200,
+		res("Account Recovery Guide", "Quarterly Sales Report"))
+	check("hybrid other tenant empty", "POST", hybrid, `{"query":"How can I recover my account password?"}`, tokB, 200, `{"results":[],"total":0}`)
+
+	// Both new endpoints share the semantic endpoint's request contract.
+	for _, path := range []string{keyword, hybrid} {
+		for _, c := range []struct {
+			name, body string
+			status     int
+			want       string
+		}{
+			{"blank query", `{"query":"   "}`, 400, `{"error":"query is required"}`},
+			{"missing query", `{}`, 400, `{"error":"query is required"}`},
+			{"query 2001", `{"query":"` + long(2001) + `"}`, 400, `{"error":"query must be at most 2000 characters"}`},
+			{"limit 0", `{"query":"x","limit":0}`, 400, `{"error":"limit must be a positive integer"}`},
+			{"limit negative", `{"query":"x","limit":-1}`, 400, `{"error":"limit must be a positive integer"}`},
+			{"limit wrong type", `{"query":"x","limit":"ten"}`, 400, invalid},
+			{"unknown field tenant_id", `{"query":"x","tenant_id":"y"}`, 400, `{"error":"invalid request body: unknown field \"tenant_id\""}`},
+			{"bad json", `{"query":`, 400, invalid},
+			{"empty body", ``, 400, invalid},
+			{"trailing data", `{"query":"x"} {}`, 400, invalid},
+			{"oversized body", `{"query":"` + long(17<<10) + `"}`, 413, `{"error":"request body too large"}`},
+		} {
+			check(path+" "+c.name, "POST", path, c.body, tokA, c.status, c.want)
+		}
+	}
+
 	// ---- embedding failure: 503, nothing written, reads still work ----
 	count := func() (int, int) {
 		var d, em int
@@ -251,6 +297,9 @@ func TestAPIContract(t *testing.T) {
 	check("create with embedding down", "POST", docs, `{"title":"x","content":"y"}`, tokA, 503, unavailable)
 	check("update with embedding down", "PUT", docs+"/"+id, `{"title":"Changed","content":"changed"}`, tokA, 503, unavailable)
 	check("search with embedding down", "POST", search, `{"query":"recover"}`, tokA, 503, unavailable)
+	check("hybrid with embedding down", "POST", hybrid, `{"query":"recover"}`, tokA, 503, unavailable)
+	// Keyword search does not use the embedder, so it is the documented fallback and keeps answering.
+	check("keyword with embedding down", "POST", keyword, `{"query":"account recovery password"}`, tokA, 200, res("Account Recovery Guide"))
 	check("read still works", "GET", docs+"/"+id, "", tokA, 200,
 		`{"id":"<uuid>","title":"Account Recovery Guide","content":"If you forgot your password, reset it by email.","created_at":"<time>","updated_at":"<time>"}`)
 	fake.Err = nil
@@ -265,7 +314,7 @@ func TestAPIContract(t *testing.T) {
 	}
 	dead.Close()
 	broken := buildContractRouter(dead, authn, fake, func(context.Context) error { return nil })
-	for _, r := range [][3]string{{"GET", docs, ""}, {"GET", docs + "/" + id, ""}, {"POST", docs, `{"title":"t","content":"c"}`}, {"POST", search, `{"query":"x"}`}} {
+	for _, r := range [][3]string{{"GET", docs, ""}, {"GET", docs + "/" + id, ""}, {"POST", docs, `{"title":"t","content":"c"}`}, {"POST", search, `{"query":"x"}`}, {"POST", keyword, `{"query":"x"}`}, {"POST", hybrid, `{"query":"x"}`}} {
 		code, got, _ := do(broken, r[0], r[1], r[2], tokA)
 		if code != 500 || got != `{"error":"internal error"}` {
 			t.Errorf("broken db %s %s = %d %s, want 500 generic body", r[0], r[1], code, got)

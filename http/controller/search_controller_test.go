@@ -23,17 +23,30 @@ import (
 )
 
 type fakeSearch struct {
-	res      []domain.SearchResult
-	err      error
-	calls    int
-	gotID    domain.Identity
-	gotQuery string
-	gotLimit *int
+	res       []domain.SearchResult
+	err       error
+	calls     int
+	gotID     domain.Identity
+	gotQuery  string
+	gotLimit  *int
+	gotMethod string
 }
 
 func (f *fakeSearch) Semantic(_ context.Context, id domain.Identity, q string, l *int) ([]domain.SearchResult, error) {
+	return f.record("semantic", id, q, l)
+}
+
+func (f *fakeSearch) Keyword(_ context.Context, id domain.Identity, q string, l *int) ([]domain.SearchResult, error) {
+	return f.record("keyword", id, q, l)
+}
+
+func (f *fakeSearch) Hybrid(_ context.Context, id domain.Identity, q string, l *int) ([]domain.SearchResult, error) {
+	return f.record("hybrid", id, q, l)
+}
+
+func (f *fakeSearch) record(method string, id domain.Identity, q string, l *int) ([]domain.SearchResult, error) {
 	f.calls++
-	f.gotID, f.gotQuery, f.gotLimit = id, q, l
+	f.gotMethod, f.gotID, f.gotQuery, f.gotLimit = method, id, q, l
 	return f.res, f.err
 }
 
@@ -52,7 +65,18 @@ func searchHarness(t *testing.T) (http.Handler, *fakeSearch, string, *bytes.Buff
 }
 
 func post(h http.Handler, body, tok string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest("POST", "/api/v1/search/semantic", strings.NewReader(body))
+	return postTo(h, "/api/v1/search/semantic", body, tok)
+}
+
+// searchPaths maps each search endpoint to the use-case method it must call.
+var searchPaths = map[string]string{
+	"/api/v1/search/semantic": "semantic",
+	"/api/v1/search/keyword":  "keyword",
+	"/api/v1/search":          "hybrid",
+}
+
+func postTo(h http.Handler, path, body, tok string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", path, strings.NewReader(body))
 	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
@@ -172,4 +196,116 @@ func TestSemanticSearchErrorMapping(t *testing.T) {
 		t.Errorf("internal = %d %s", w.Code, w.Body)
 	}
 	_ = io.Discard
+}
+
+// ---- Phase 5: keyword and hybrid ----
+
+// Each path must reach its own use-case method, with the tenant from the token and the parsed query.
+func TestEachSearchPathCallsItsOwnUsecase(t *testing.T) {
+	for path, want := range searchPaths {
+		h, svc, tok, _ := searchHarness(t)
+		svc.res = []domain.SearchResult{{DocumentID: docUUID, Title: "Account Recovery Guide", Score: 0.0325}}
+		w := postTo(h, path, `{"query":"  recover my account  ","limit":5}`, tok)
+		if w.Code != 200 {
+			t.Errorf("%s: status %d %s", path, w.Code, w.Body)
+			continue
+		}
+		if svc.gotMethod != want {
+			t.Errorf("%s called %q, want %q", path, svc.gotMethod, want)
+		}
+		if svc.gotID.TenantID != testTID {
+			t.Errorf("%s: tenant = %q, want the token's", path, svc.gotID.TenantID)
+		}
+		if svc.gotQuery != "recover my account" {
+			t.Errorf("%s: query = %q, want it trimmed", path, svc.gotQuery)
+		}
+		if svc.gotLimit == nil || *svc.gotLimit != 5 {
+			t.Errorf("%s: limit = %v", path, svc.gotLimit)
+		}
+	}
+}
+
+// All three endpoints share one response shape.
+func TestKeywordAndHybridResponseShape(t *testing.T) {
+	for _, path := range []string{"/api/v1/search/keyword", "/api/v1/search"} {
+		h, svc, tok, _ := searchHarness(t)
+		svc.res = []domain.SearchResult{{DocumentID: docUUID, Title: "Account Recovery Guide", Score: 0.0325}}
+		w := postTo(h, path, `{"query":"account"}`, tok)
+		var out struct {
+			Results []map[string]any `json:"results"`
+			Total   int              `json:"total"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		if out.Total != 1 || len(out.Results) != 1 || out.Results[0]["document_id"] != docUUID ||
+			out.Results[0]["title"] != "Account Recovery Guide" || out.Results[0]["score"] != 0.0325 || len(out.Results[0]) != 3 {
+			t.Errorf("%s body: %s", path, w.Body)
+		}
+
+		svc.res = nil
+		if w := postTo(h, path, `{"query":"x"}`, tok); strings.TrimSpace(w.Body.String()) != `{"results":[],"total":0}` {
+			t.Errorf("%s empty = %s", path, w.Body)
+		}
+	}
+}
+
+// The validation, auth and size contract is identical on all three endpoints.
+func TestAllSearchPathsShareTheRequestContract(t *testing.T) {
+	for path := range searchPaths {
+		h, svc, tok, _ := searchHarness(t)
+
+		for _, bad := range []string{"", "garbage"} {
+			if w := postTo(h, path, `{"query":"x"}`, bad); w.Code != 401 ||
+				msg(t, w) != "unauthorized" || w.Header().Get("WWW-Authenticate") != "Bearer" {
+				t.Errorf("%s token %q = %d %s", path, bad, w.Code, w.Body)
+			}
+		}
+
+		for _, c := range []struct{ name, body, want string }{
+			{"unknown field", `{"query":"x","tenant_id":"y"}`, `invalid request body: unknown field "tenant_id"`},
+			{"bad JSON", `{"query":`, "invalid request body"},
+			{"trailing data", `{"query":"x"} {}`, "invalid request body"},
+			{"empty query", `{"query":"   "}`, "query is required"},
+			{"limit zero", `{"query":"x","limit":0}`, constants.MsgLimitInvalid},
+			{"query too long", `{"query":"` + strings.Repeat("a", constants.MaxQueryChars+1) + `"}`,
+				"query must be at most 2000 characters"},
+		} {
+			if w := postTo(h, path, c.body, tok); w.Code != 400 || msg(t, w) != c.want {
+				t.Errorf("%s %s: %d %s, want 400 %q", path, c.name, w.Code, w.Body, c.want)
+			}
+		}
+
+		w := postTo(h, path, `{"query":"`+strings.Repeat("a", constants.MaxSearchBodyBytes)+`"}`, tok)
+		if w.Code != http.StatusRequestEntityTooLarge || msg(t, w) != "request body too large" {
+			t.Errorf("%s oversized = %d %.60s", path, w.Code, w.Body)
+		}
+
+		if svc.calls != 0 {
+			t.Errorf("%s: use case called %d times for rejected requests", path, svc.calls)
+		}
+	}
+}
+
+// Hybrid surfaces an embedding outage as 503 with the cause logged but not leaked.
+func TestHybridMapsEmbeddingOutageTo503(t *testing.T) {
+	h, svc, tok, logs := searchHarness(t)
+	svc.err = apperror.Unavailable(errors.New("dial tcp ollama:11434: connection refused"))
+	w := postTo(h, "/api/v1/search", `{"query":"x"}`, tok)
+	if w.Code != 503 || msg(t, w) != "embedding service unavailable" || strings.Contains(w.Body.String(), "ollama") {
+		t.Errorf("hybrid unavailable = %d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(logs.String(), "connection refused") {
+		t.Error("cause must be logged")
+	}
+}
+
+// Internal failures never leak their cause, on either new endpoint.
+func TestKeywordAndHybridHideInternalErrors(t *testing.T) {
+	for _, path := range []string{"/api/v1/search/keyword", "/api/v1/search"} {
+		h, svc, tok, _ := searchHarness(t)
+		svc.err = errors.New("pq: password=secret host=10.0.0.5")
+		w := postTo(h, path, `{"query":"x"}`, tok)
+		if w.Code != 500 || msg(t, w) != "internal error" || strings.Contains(w.Body.String(), "secret") {
+			t.Errorf("%s internal = %d %s", path, w.Code, w.Body)
+		}
+	}
 }
